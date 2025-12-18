@@ -3,8 +3,43 @@ import yt_dlp
 import threading
 import os
 
+import platform
+import shutil
+import stat
+
 # Global cancel flag
 cancel_event = threading.Event()
+
+def ensure_ffmpeg_bundle():
+    """
+    Locate bundled FFmpeg binary for Android/Linux or system FFmpeg.
+    Returns path to ffmpeg binary or None.
+    """
+    # 1. Check system PATH first (e.g. Windows dev env)
+    system_ffmpeg = shutil.which("ffmpeg")
+    if system_ffmpeg:
+        return system_ffmpeg
+
+    # 2. Check bundled binary (bin/ffmpeg)
+    # On Android, we might need to copy this to an executable partition if it's in assets,
+    # but for a simple Flet build, we try to ship it in a folder.
+    # Note: Flet on Android might have permissions issues executing from some folders.
+    # We assume 'bin/ffmpeg' is deployed relative to main.py.
+    
+    current_dir = os.path.dirname(os.path.abspath(__file__))
+    bundled_ffmpeg = os.path.join(current_dir, "bin", "ffmpeg")
+    
+    if os.path.exists(bundled_ffmpeg):
+        # Ensure executable permission
+        try:
+            st = os.stat(bundled_ffmpeg)
+            os.chmod(bundled_ffmpeg, st.st_mode | stat.S_IEXEC)
+        except Exception as e:
+            print(f"Warning: Could not chmod ffmpeg: {e}")
+            
+        return bundled_ffmpeg
+        
+    return None
 
 def main(page: ft.Page):
     page.title = "유튜브 다운로더"
@@ -58,24 +93,46 @@ def main(page: ft.Page):
 
     def download_thread(url, fmt):
         cancel_event.clear()
+        
+        # Determine FFmpeg path for Android/Bundle
+        ffmpeg_path = ensure_ffmpeg_bundle()
+        
         ydl_opts = {
             'progress_hooks': [update_progress],
             'outtmpl': '%(title)s.%(ext)s',
             'format': 'bestvideo+bestaudio/best',
         }
         
+        if ffmpeg_path:
+            ydl_opts['ffmpeg_location'] = ffmpeg_path
+        
+        is_audio_conversion = False
         if fmt == "audio_only":
-            ydl_opts['format'] = 'bestaudio/best'
-            ydl_opts['postprocessors'] = [{
-                'key': 'FFmpegExtractAudio',
-                'preferredcodec': 'mp3',
-                'preferredquality': '192',
-            }]
+            if ffmpeg_path:
+                # Standard MP3 conversion
+                ydl_opts['format'] = 'bestaudio/best'
+                ydl_opts['postprocessors'] = [{
+                    'key': 'FFmpegExtractAudio',
+                    'preferredcodec': 'mp3',
+                    'preferredquality': '192',
+                }]
+                is_audio_conversion = True
+            else:
+                # Fallback to M4A
+                ydl_opts['format'] = 'bestaudio[ext=m4a]/bestaudio/best'
+                log_status("FFmpeg 없음: MP3 변환 대신 고음질 원본(M4A)으로 다운로드합니다.")
 
         try:
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 ydl.download([url])
-            log_status(f"성공! 현재 폴더에 저장되었습니다.")
+            
+            msg = "성공! 저장되었습니다."
+            if is_audio_conversion:
+                msg += " (MP3)"
+            elif fmt == "audio_only" and not ffmpeg_path:
+                msg += " (M4A - MP3 변환 불가)"
+            log_status(msg)
+            
         except Exception as e:
             if "사용자가 다운로드를 취소했습니다" in str(e):
                 log_status("다운로드가 취소되었습니다.")
@@ -105,7 +162,7 @@ def main(page: ft.Page):
         
         progress_bar.visible = True
         progress_bar.value = None # Indeterminate mode until first update
-        log_status("초기화 중...")
+        log_status("준비 중...")
         page.update()
 
         t = threading.Thread(
