@@ -6,40 +6,65 @@ import os
 import platform
 import shutil
 import stat
+import subprocess
 
 # Global cancel flag
 cancel_event = threading.Event()
 
-def ensure_ffmpeg_bundle():
+def detect_ffmpeg_tools():
     """
-    Locate bundled FFmpeg binary for Android/Linux or system FFmpeg.
-    Returns path to ffmpeg binary or None.
+    Locate usable FFmpeg/FFprobe binaries.
+    Returns (ffmpeg_dir, has_ffmpeg, has_ffprobe).
     """
+    def _is_executable(path):
+        return path and os.path.exists(path) and os.access(path, os.X_OK)
+
+    def _can_run(path):
+        if not path:
+            return False
+        try:
+            subprocess.run(
+                [path, "-version"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=True,
+                timeout=3,
+            )
+            return True
+        except (FileNotFoundError, PermissionError, OSError, subprocess.SubprocessError):
+            return False
+
+    def _usable(path):
+        return _is_executable(path) and _can_run(path)
+
     # 1. Check system PATH first (e.g. Windows dev env)
     system_ffmpeg = shutil.which("ffmpeg")
-    if system_ffmpeg:
-        return system_ffmpeg
+    system_ffprobe = shutil.which("ffprobe")
+    has_ffmpeg = _usable(system_ffmpeg)
+    has_ffprobe = _usable(system_ffprobe)
+    if has_ffmpeg:
+        return os.path.dirname(system_ffmpeg), has_ffmpeg, has_ffprobe
 
-    # 2. Check bundled binary (bin/ffmpeg)
-    # On Android, we might need to copy this to an executable partition if it's in assets,
-    # but for a simple Flet build, we try to ship it in a folder.
-    # Note: Flet on Android might have permissions issues executing from some folders.
-    # We assume 'bin/ffmpeg' is deployed relative to main.py.
-    
+    # 2. Check bundled binaries inside ./bin
     current_dir = os.path.dirname(os.path.abspath(__file__))
-    bundled_ffmpeg = os.path.join(current_dir, "bin", "ffmpeg")
-    
-    if os.path.exists(bundled_ffmpeg):
-        # Ensure executable permission
-        try:
-            st = os.stat(bundled_ffmpeg)
-            os.chmod(bundled_ffmpeg, st.st_mode | stat.S_IEXEC)
-        except Exception as e:
-            print(f"Warning: Could not chmod ffmpeg: {e}")
-            
-        return bundled_ffmpeg
-        
-    return None
+    bundled_dir = os.path.join(current_dir, "bin")
+    bundled_ffmpeg = os.path.join(bundled_dir, "ffmpeg")
+    bundled_ffprobe = os.path.join(bundled_dir, "ffprobe")
+
+    for path in (bundled_ffmpeg, bundled_ffprobe):
+        if os.path.exists(path):
+            try:
+                st = os.stat(path)
+                os.chmod(path, st.st_mode | stat.S_IEXEC)
+            except Exception as e:
+                print(f"Warning: Could not chmod {path}: {e}")
+
+    has_ffmpeg = _usable(bundled_ffmpeg)
+    has_ffprobe = _usable(bundled_ffprobe)
+    if has_ffmpeg:
+        return bundled_dir, has_ffmpeg, has_ffprobe
+
+    return None, False, False
 
 def main(page: ft.Page):
     page.title = "유튜브 다운로더"
@@ -95,7 +120,7 @@ def main(page: ft.Page):
         cancel_event.clear()
         
         # Determine FFmpeg path for Android/Bundle
-        ffmpeg_path = ensure_ffmpeg_bundle()
+        ffmpeg_dir, has_ffmpeg, has_ffprobe = detect_ffmpeg_tools()
         
         ydl_opts = {
             'progress_hooks': [update_progress],
@@ -103,12 +128,12 @@ def main(page: ft.Page):
             'format': 'bestvideo+bestaudio/best',
         }
         
-        if ffmpeg_path:
-            ydl_opts['ffmpeg_location'] = ffmpeg_path
+        if has_ffmpeg:
+            ydl_opts['ffmpeg_location'] = ffmpeg_dir
         
         is_audio_conversion = False
         if fmt == "audio_only":
-            if ffmpeg_path:
+            if has_ffmpeg and has_ffprobe:
                 # Standard MP3 conversion
                 ydl_opts['format'] = 'bestaudio/best'
                 ydl_opts['postprocessors'] = [{
@@ -118,9 +143,14 @@ def main(page: ft.Page):
                 }]
                 is_audio_conversion = True
             else:
-                # Fallback to M4A
+                # Fallback to M4A when FFmpeg/FFprobe is missing
                 ydl_opts['format'] = 'bestaudio[ext=m4a]/bestaudio/best'
-                log_status("FFmpeg 없음: MP3 변환 대신 고음질 원본(M4A)으로 다운로드합니다.")
+                log_status("FFmpeg/FFprobe 없음: MP3 변환 대신 고음질 원본(M4A)으로 다운로드합니다.")
+        else:
+            if not has_ffmpeg:
+                # Avoid requiring merge when FFmpeg is missing
+                ydl_opts['format'] = 'best[ext=mp4][vcodec*=avc1][acodec*=mp4a]/best[ext=mp4]/best'
+                log_status("FFmpeg/FFprobe 없음: 병합 없이 단일 스트림으로 다운로드합니다.")
 
         try:
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
@@ -129,7 +159,7 @@ def main(page: ft.Page):
             msg = "성공! 저장되었습니다."
             if is_audio_conversion:
                 msg += " (MP3)"
-            elif fmt == "audio_only" and not ffmpeg_path:
+            elif fmt == "audio_only" and not (has_ffmpeg and has_ffprobe):
                 msg += " (M4A - MP3 변환 불가)"
             log_status(msg)
             

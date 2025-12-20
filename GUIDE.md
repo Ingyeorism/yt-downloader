@@ -29,4 +29,6 @@ git push -u origin main
 4. 해당 항목을 클릭하고 아래 **Artifacts** 섹션에서 `app-release`를 다운로드하세요.
 5. 압축을 풀면 `.apk` 파일이 나오며, 이를 폰에 넣고 설치하면 됩니다.
 
+> **직접 열기 링크**: 자신의 GitHub 저장소가 `https://github.com/USER/REPO`라면, 브라우저에서 `https://github.com/USER/REPO/actions/workflows/build.yml` 주소로 바로 접속하면 최근 빌드 실행 목록과 `app-release.apk` 아티팩트를 확인할 수 있습니다. (예: `USER=yourname`, `REPO=yt-downloader`)
+
 > **참고**: 처음 설치 시 구글 플레이 프로텍트가 경고를 띄울 수 있습니다. "무시하고 설치"를 누르시면 됩니다.
